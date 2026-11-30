@@ -1,0 +1,6 @@
+golden.json holds frames and expected values produced with SBG Systems' Python
+library (https://github.com/SBG-Systems/sbgECom, pysbgecom/), MIT license,
+Copyright (C) 2007-2026 SBG Systems SAS. All rights reserved.
+
+The values are pseudo-random; no real device data is included. To regenerate:
+see scripts/generate_fixtures.py.

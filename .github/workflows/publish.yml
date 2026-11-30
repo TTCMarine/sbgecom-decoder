@@ -1,0 +1,94 @@
+# PyPI publish — OIDC Trusted Publishing.
+#
+# First publish: register a pending publisher at
+# https://pypi.org/manage/account/publishing/ with claims matching THIS file:
+#   Owner=TTCMarine  Repository=sbgecom-decoder  Workflow=publish.yml  Environment=pypi
+# Without it the publish step fails `invalid-publisher`.
+
+name: Publish to PyPI
+
+on:
+  push:
+    tags:
+      - "v*"            # release on a version tag only — never on ordinary pushes
+
+permissions: {}        # least privilege: grant per-job below
+
+concurrency:           # never let two tag pushes publish the same project at once
+  group: pypi-publish-${{ github.repository }}
+  cancel-in-progress: false   # let an in-flight publish finish; queue the next
+
+jobs:
+  build:
+    name: Build + audit (locked)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: false
+
+      - name: Sync locked environment
+        run: uv sync --locked --no-dev
+
+      - name: Audit dependencies
+        run: uvx pip-audit --progress-spinner off
+
+      - name: Build sdist + wheel
+        run: uv build
+
+      - name: Validate artifacts (PyPI ingestion check)
+        run: uvx twine check dist/*
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI (trusted publishing)
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write       # OIDC for trusted publishing — the only elevated grant
+      contents: read
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
+        with:
+          attestations: true   # PEP 740 signed provenance
+
+  verify:
+    name: Verify on PyPI
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Confirm version is queryable on PyPI
+        env:
+          DIST_NAME: "sbgecom-decoder"
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "Verifying ${DIST_NAME}==${version} is live on PyPI..."
+          for attempt in 1 2 3 4 5; do
+            if curl -fsS "https://pypi.org/pypi/${DIST_NAME}/${version}/json" >/dev/null; then
+              echo "OK ${DIST_NAME}==${version} is live"
+              exit 0
+            fi
+            echo "  attempt ${attempt}: not visible yet, waiting 15s..."
+            sleep 15
+          done
+          echo "FAIL ${DIST_NAME}==${version} not visible after 75s"
+          exit 1
